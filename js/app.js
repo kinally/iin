@@ -17,7 +17,6 @@ const reading = document.getElementById('reading');
 const readingText = document.getElementById('readingText');
 const castBtn = document.getElementById('castBtn');
 const saveBtn = document.getElementById('saveBtn');
-const shareBtn = document.getElementById('shareBtn');
 const historyBtn = document.getElementById('historyBtn');
 const historyPanel = document.getElementById('historyPanel');
 const historyList = document.getElementById('historyList');
@@ -27,9 +26,33 @@ const modalClose = document.getElementById('modalClose');
 const modalTitle = document.getElementById('modalTitle');
 const modalSubtitle = document.getElementById('modalSubtitle');
 const modalBody = document.getElementById('modalBody');
+const actionBar = document.getElementById('actionBar');
 
 let isAnimating = false;
 let lastResult = null;
+
+// ── 动画开关（用户偏好，localStorage 记忆，默认开） ──
+const ANIM_KEY = 'yijingAnimEnabled';
+let animEnabled = localStorage.getItem(ANIM_KEY) !== '0';
+
+function applyAnimPreference() {
+  document.body.classList.toggle('no-anim', !animEnabled);
+  const tgl = document.getElementById('animToggle');
+  if (tgl) {
+    tgl.classList.toggle('on', animEnabled);
+    tgl.setAttribute('aria-checked', String(animEnabled));
+    tgl.querySelector('.tgl-label').textContent = animEnabled ? '动画 开' : '动画 关';
+  }
+}
+
+function toggleAnim() {
+  animEnabled = !animEnabled;
+  localStorage.setItem(ANIM_KEY, animEnabled ? '1' : '0');
+  applyAnimPreference();
+  document.dispatchEvent(new CustomEvent('animchange', { detail: { enabled: animEnabled } }));
+}
+
+applyAnimPreference();
 
 // ── 工具函数 ──
 
@@ -50,14 +73,16 @@ function judge(coins) {
   const isMoving = (score===6 || score===9);
   const value = (score===6||score===8) ? 0 : 1;
   const label = score===6 ? '老阴' : score===7 ? '少阳' : score===8 ? '少阴' : '老阳';
-  const sub = score===6 ? '⚋ 变阳' : score===7 ? '⚊' : score===8 ? '⚋' : '⚊ 变阴';
+  const sub = score===6 ? '__ 变阳' : score===7 ? '--' : score===8 ? '__' : '-- 变阴';
   return { coins, score, value, moving: isMoving, label, sub };
 }
 
-/** 从爻位查卦 */
+/** 从爻位查卦（bits[0]=初爻=bit0, 用 VALUE_TO_IDX 查表还原为文王序idx） */
 function lookup(bits) {
-  const lower = 7 - bits.slice(0,3).reduce((acc,b,i)=>acc+(b<<i), 0);
-  const upper = 7 - bits.slice(3,6).reduce((acc,b,i)=>acc+(b<<i), 0);
+  const lowerVal = bits.slice(0,3).reduce((acc,b,i)=>acc+(b<<i), 0);
+  const upperVal = bits.slice(3,6).reduce((acc,b,i)=>acc+(b<<i), 0);
+  const lower = VALUE_TO_IDX[lowerVal];
+  const upper = VALUE_TO_IDX[upperVal];
   const data = (HEX[upper] && HEX[upper][lower]) ? HEX[upper][lower] : null;
   return { upper, lower, data };
 }
@@ -77,15 +102,27 @@ function getFullName(upper, lower) {
 function getElementColor(nature) {
   const map = { '天':'#d4a843','泽':'#5b9bd5','火':'#e74c3c','雷':'#27ae60',
     '风':'#1abc9c','水':'#3498db','山':'#8b7355','地':'#b8956a' };
-  return map[nature] || '#8888aa';
+  return map[nature] || '#7a7466';
 }
 
 // ── 纳甲排盘 ──
 
-/** 八卦三爻 [初爻, 二爻, 三爻]，0阴1阳 */
+/** 八卦三爻 [初爻, 二爻, 三爻]，0阴1阳（标准文王序：乾☰=111 兑☱=110 离☲=101 震☳=100 巽☴=011 坎☵=010 艮☶=001 坤☷=000） */
+const TRIGRAM_BITS_TABLE = [
+  [1,1,1], // 乾 ☰
+  [1,1,0], // 兑 ☱（上爻阴）
+  [1,0,1], // 离 ☲（中爻阴）
+  [1,0,0], // 震 ☳（上二爻阴）
+  [0,1,1], // 巽 ☴（初爻阴）
+  [0,1,0], // 坎 ☵（初、上爻阴）
+  [0,0,1], // 艮 ☶（初二爻阴）
+  [0,0,0], // 坤 ☷
+];
+/** 二进制值(初爻=bit0) -> 文王序idx 的查表：value = b0*1 + b1*2 + b2*4 */
+const VALUE_TO_IDX = [7,3,5,1,6,2,4,0]; // value 0->坤7, 1->震3, 2->坎5, 3->兑1, 4->艮6, 5->离2, 6->巽4, 7->乾0
+
 function trigramBits(idx) {
-  const v = 7 - idx;
-  return [v & 1, (v>>1) & 1, (v>>2) & 1];
+  return TRIGRAM_BITS_TABLE[idx];
 }
 
 /** 五行生克定六亲，返回 LIUQIN_NAMES 索引 */
@@ -146,17 +183,29 @@ function coloredNameHTML(name, upper, lower) {
   return `<span style="color:${getElementColor(up)}">${up}</span><span style="color:${getElementColor(lo)}">${lo}</span><span style="color:${getElementColor(up)}">${n}</span>`;
 }
 
-/** 渲染卦爻 */
-function renderHexagramColored(container, bits, moving, upper, lower) {
+/** 渲染卦爻（DOM 从上到下 = 上爻→初爻；动画按爻位自下而上逐爻点亮） */
+function renderHexagramColored(container, bits, moving, upper, lower, animate = false) {
   container.innerHTML = '';
   const up = T_NATURE[upper];
   const lo = T_NATURE[lower];
+  // DOM 顺序：i 从 5（上爻）到 0（初爻），flex 纵向排列即视觉从上到下
   for (let i = bits.length - 1; i >= 0; i--) {
     const div = document.createElement('div');
     div.className = 'line ' + (bits[i] === 1 ? 'yang' : 'yin');
     if (moving[i]) div.classList.add('moving');
+    if (animate) div.classList.add('draw-in');
     const color = i >= 3 ? getElementColor(up) : getElementColor(lo);
-    if (bits[i] === 1) div.style.background = color;
+    if (bits[i] === 1) {
+      div.style.background = color;
+    } else {
+      // 阴爻的两段横杠颜色也用卦色，与阳爻一致
+      div.style.setProperty('--line-yin', color);
+    }
+    // 动画延迟：初爻(i=0)先亮，依次到上爻(i=5)，每爻间隔 180ms
+    if (animate) {
+      const delay = i * 180; // i=0 → 0ms, i=5 → 900ms
+      div.style.animationDelay = delay + 'ms';
+    }
     container.appendChild(div);
   }
 }
@@ -218,13 +267,13 @@ function showTakashima(upper, lower, movingBits) {
     // 没有高岛数据时降级
     modalTitle.innerHTML = coloredNameHTML(HEX[upper]?.[lower]?.name || '未知', upper, lower);
     modalSubtitle.textContent = '高岛易断 · 暂无对应断辞';
-    modalBody.innerHTML = '<p style="color:#8888aa">该卦高岛易断数据尚缺。</p>';
+    modalBody.innerHTML = '<p style="color:#7a7466">该卦高岛易断数据尚缺。</p>';
     detailModal.classList.add('show');
     return;
   }
   const hexName = HEX[upper]?.[lower]?.name || '未知';
   modalTitle.innerHTML = coloredNameHTML(hexName, upper, lower);
-  modalSubtitle.innerHTML = '📜 高岛易断 · <span style="color:#c49a7a">高岛嘉右卫门</span>';
+  modalSubtitle.innerHTML = '<span class="emoji">📜</span> 高岛易断 · <span style="color:#a89f8d">高岛嘉右卫门</span>';
 
   let html = `<div class="modal-section"><h5>断辞</h5><p>${data.judgment}</p></div>`;
 
@@ -233,7 +282,7 @@ function showTakashima(upper, lower, movingBits) {
   movingBits.forEach((m,i) => { if (m) movingPositions.push(i); });
 
   if (movingPositions.length > 0) {
-    html += `<div class="modal-section"><h5>⚡ 动爻断（${movingPositions.map(i => POS_NAMES[i]).join('、')}）</h5>`;
+    html += `<div class="modal-section"><h5><span class="emoji">⚡</span> 动爻断（${movingPositions.map(i => POS_NAMES[i]).join('、')}）</h5>`;
     movingPositions.forEach(i => {
       if (data.lines && data.lines[i]) {
         html += `<p style="margin-bottom:.4rem">${data.lines[i]}</p>`;
@@ -242,14 +291,14 @@ function showTakashima(upper, lower, movingBits) {
     html += `</div>`;
   } else if (data.still) {
     // 六爻全静
-    html += `<div class="modal-section"><h5>⚖ 六爻皆静</h5><p>${data.still}</p></div>`;
+    html += `<div class="modal-section"><h5><span class="emoji">⚖</span> 六爻皆静</h5><p>${data.still}</p></div>`;
   } else if (data.lines) {
     // 没有静爻专文，给一个总体提示
-    html += `<div class="modal-section"><h5>⚖ 六爻皆静</h5><p>此卦无动爻，宜以卦辞断之。守正而行，可获平安。</p></div>`;
+    html += `<div class="modal-section"><h5><span class="emoji">⚖</span> 六爻皆静</h5><p>此卦无动爻，宜以卦辞断之。守正而行，可获平安。</p></div>`;
   }
 
   html += `<div class="modal-section" style="border-top:1px solid rgba(255,255,255,.04);padding-top:.8rem">
-    <p style="font-size:.75rem;color:#6b6b8a;line-height:1.6">
+    <p style="font-size:.75rem;color:#4d4840;line-height:1.6">
       《高岛易断》为日本明治时期易学家高岛嘉右卫门（1832-1914）所著，
       以"高岛流"断卦法闻名于世。其法重动爻、察时势、通经义，本书断辞节选自其核心要义。
     </p>
@@ -267,20 +316,20 @@ function showNayja(upper, lower) {
   if (!nayja || !hexData) {
     modalTitle.textContent = '纳甲排盘';
     modalSubtitle.textContent = '无法排盘';
-    modalBody.innerHTML = '<p style="color:#8888aa">缺少排盘数据</p>';
+    modalBody.innerHTML = '<p style="color:#7a7466">缺少排盘数据</p>';
     detailModal.classList.add('show');
     return;
   }
 
   modalTitle.innerHTML = coloredNameHTML(hexData.name, upper, lower);
-  modalSubtitle.innerHTML = `🔮 纳甲排盘 · ${nayja.palaceIcon}${nayja.palaceName}宫（${nayja.palaceElement}）· ${nayja.type}卦`;
+  modalSubtitle.innerHTML = `<span class="emoji">🔮</span> 纳甲排盘 · ${nayja.palaceIcon}${nayja.palaceName}宫（${nayja.palaceElement}）· ${nayja.type}卦`;
 
   // 占卜时间 + 八字
   let baziHtml = '';
   if (lastResult && lastResult.castBazi) {
     const t = lastResult.castTime || '';
     const b = formatBaziCompact(lastResult.castBazi);
-    baziHtml = `<div class="nayja-bazi">⏱ ${t} ｜ 八字：<strong>${b}</strong></div>`;
+    baziHtml = `<div class="nayja-bazi"><span class="nayja-time"><span class="emoji">⏱</span> ${t}</span><span class="nayja-bazi-line">起卦时间八字：<strong>${b}</strong></span></div>`;
   }
 
   const lb = trigramBits(lower), ub = trigramBits(upper);
@@ -293,7 +342,7 @@ function showNayja(upper, lower) {
   for (let i = 5; i >= 0; i--) {
     const pos = POS_NAMES[i];
     const yang = lineBits[i] === 1;
-    const lineHTML = yang ? '<span style="color:#d4a843">⚊</span>' : '<span style="color:#6b6b9a">⚋</span>';
+    const lineHTML = yang ? '<span style="color:#d4a843">─────</span>' : '<span style="color:#6b6b9a">── ──</span>';
     const dz = DIZHI[nayja.dizhi[i]];
     const wx = WUXING_NAMES[DIZHI_WUXING[nayja.dizhi[i]]];
     const wxColor = ['#d4a843','#27ae60','#3498db','#e74c3c','#8b7355'][DIZHI_WUXING[nayja.dizhi[i]]];
@@ -302,8 +351,8 @@ function showNayja(upper, lower) {
     const lqColor = LIUQIN_COLORS[lqIdx];
 
     let mark = '';
-    if (i === nayja.shi) mark = ' <span class="nayja-shi">⚑ 世</span>';
-    if (i === nayja.ying) mark = ' <span class="nayja-ying">⚐ 应</span>';
+    if (i === nayja.shi) mark = ' <span class="nayja-shi">[世]</span>';
+    if (i === nayja.ying) mark = ' <span class="nayja-ying">[应]</span>';
 
     html += `<tr>
       <td class="nayja-pos">${pos}${mark}</td>
@@ -317,56 +366,56 @@ function showNayja(upper, lower) {
   html += `</table></div>`;
 
   html += `<div class="modal-section" style="margin-top:.8rem">
-    <p style="font-size:.82rem;color:#8888aa;line-height:1.8">
-      此卦入 <b style="color:#e8d5a3">${nayja.palaceName}宫</b>（五行${nayja.palaceElement}），为<b style="color:#e8d5a3">${nayja.type}卦</b>。
-      世爻在 <b style="color:#ffd700">${POS_NAMES[nayja.shi]}</b>（代表问卦者），
-      应爻在 <b style="color:#7ec8e3">${POS_NAMES[nayja.ying]}</b>（代表对方/所问之事）。
+    <p style="font-size:.9rem;color:#7a7466;line-height:1.8">
+      此卦入 <b style="color:#f0c75e">${nayja.palaceName}宫</b>（五行${nayja.palaceElement}），为<b style="color:#f0c75e">${nayja.type}卦</b>。
+      世爻在 <b style="color:#d4a843">${POS_NAMES[nayja.shi]}</b>（代表问卦者），
+      应爻在 <b style="color:#7ab8a0">${POS_NAMES[nayja.ying]}</b>（代表对方/所问之事）。
     </p>
   </div>
 
   <!-- 纳甲入门说明 -->
-  <details style="margin-top:1rem;background:rgba(255,255,255,.02);border-radius:8px;padding:.6rem 1rem;cursor:pointer">
-    <summary style="font-size:.82rem;color:#c49a7a;font-weight:600">📘 怎么看纳甲排盘？</summary>
-    <div style="font-size:.78rem;color:#a0a0b8;line-height:1.8;margin-top:.5rem">
+  <details style="margin-top:1rem;background:rgba(255,255,255,.02);border-radius:3px;padding:.6rem 1rem;cursor:pointer">
+    <summary style="font-size:.82rem;color:#a89f8d;font-weight:600"><span class="emoji">📘</span> 怎么看纳甲排盘？</summary>
+    <div style="font-size:.9rem;color:#7a7466;line-height:1.8;margin-top:.5rem">
       <p><b style="color:#d4a843">┃ 地支</b> 每爻配一个地支（子丑寅卯…），由卦所属的宫位和爻位决定。</p>
       <p><b style="color:#d4a843">┃ 五行</b> 地支各自对应五行（金木水火土），决定爻的"气场"。</p>
       <p><b style="color:#d4a843">┃ 六亲</b> 以宫卦的五行为"我"，与各爻五行比较得出：
         <span style="color:#3498db">父母</span>（生我）、<span style="color:#27ae60">兄弟</span>（同我）、
         <span style="color:#e74c3c">官鬼</span>（克我）、<span style="color:#f39c12">妻财</span>（我克）、
         <span style="color:#1abc9c">子孙</span>（我生）。</p>
-      <p><b style="color:#d4a843">┃ 世应</b> <b style="color:#ffd700">世爻</b>代表问卦者自己，<b style="color:#7ec8e3">应爻</b>代表对方或所问之事。看世应的五行关系，可判断双方的生克状态。</p>
-      <p style="margin-top:.4rem;color:#6b6b8a;font-size:.7rem">💡 <b>入门用法</b>：先看世爻的六亲是什么（比如"妻财"问财运好、"官鬼"问事业需谨慎），再看应爻与之对比，最后看有没有动爻改变格局。</p>
+      <p><b style="color:#d4a843">┃ 世应</b> <b style="color:#d4a843">世爻</b>代表问卦者自己，<b style="color:#7ab8a0">应爻</b>代表对方或所问之事。看世应的五行关系，可判断双方的生克状态。</p>
+      <p style="margin-top:.4rem;color:#4d4840;font-size:.7rem"><span class="emoji">💡</span> <b>入门用法</b>：先看世爻的六亲是什么（比如"妻财"问财运好、"官鬼"问事业需谨慎），再看应爻与之对比，最后看有没有动爻改变格局。</p>
     </div>
   </details>`;
 
-  // 📋 复制排盘按钮
-  html += `<button id="copyNayjaBtn" style="margin-top:1rem;width:100%;padding:.6rem;border-radius:8px;border:1px solid rgba(212,168,67,.2);background:rgba(212,168,67,.06);color:#d4a843;font-size:.82rem;cursor:pointer;font-family:inherit;transition:all .25s">📋 复制排盘给AI（含本卦+变卦）</button>`;
+  // 复制排盘按钮
+  html += `<button id="copyNayjaBtn" class="copy-btn" style="margin-top:1rem"><span class="emoji">🤖</span> 复制排盘给AI（含本卦+变卦）</button>`;
 
   modalBody.innerHTML = html;
 
   // 复制排盘事件
   const nayjaCopyBtn = document.getElementById('copyNayjaBtn');
   if (nayjaCopyBtn) {
-    nayjaCopyBtn.addEventListener('mouseenter', () => { nayjaCopyBtn.style.background = 'rgba(212,168,67,.14)'; });
-    nayjaCopyBtn.addEventListener('mouseleave', () => { nayjaCopyBtn.style.background = 'rgba(212,168,67,.06)'; });
+    nayjaCopyBtn.addEventListener('mouseenter', () => { nayjaCopyBtn.style.background = 'rgba(212,168,67,.12)'; });
+    nayjaCopyBtn.addEventListener('mouseleave', () => { nayjaCopyBtn.style.background = 'transparent'; });
     nayjaCopyBtn.addEventListener('click', () => {
       // 始终从 lastResult 读取本卦+变卦，不依赖弹窗的 upper/lower 参数
       const parts = [];
       if (lastResult) {
         const origNayja = computeNayja(lastResult.origUpper, lastResult.origLower);
         if (origNayja) {
-          parts.push(formatNayjaText(origNayja, lastResult.origUpper, lastResult.origLower, '本卦', lastResult));
+          parts.push(formatNayjaText(origNayja, lastResult.origUpper, lastResult.origLower, '本卦', lastResult, true));
         }
         const hasChange = lastResult.changeUpper !== lastResult.origUpper || lastResult.changeLower !== lastResult.origLower;
         if (hasChange) {
           const chgNayja = computeNayja(lastResult.changeUpper, lastResult.changeLower);
           if (chgNayja) {
-            parts.push(formatNayjaText(chgNayja, lastResult.changeUpper, lastResult.changeLower, '变卦', lastResult));
+            parts.push(formatNayjaText(chgNayja, lastResult.changeUpper, lastResult.changeLower, '变卦', lastResult, false));
           }
         }
       }
       const text = parts.join('\n\n');
-      copyToClipboard(text, nayjaCopyBtn, '✅ 已复制！', '📋 复制排盘给AI（含本卦+变卦）', 2000);
+      copyToClipboard(text, nayjaCopyBtn, '<span class="emoji">✅</span> 已复制！', '<span class="emoji">🤖</span> 复制排盘给AI（含本卦+变卦）', 2000);
     });
   }
 
@@ -396,7 +445,7 @@ function saveToHistory(result) {
 function renderHistory() {
   const history = JSON.parse(localStorage.getItem('yijingHistory') || '[]');
   if (history.length === 0) {
-    historyList.innerHTML = '<p style="font-size:.78rem;color:#6b6b8a">暂无记录</p>';
+    historyList.innerHTML = '<p style="font-size:.9rem;color:#8a8274"><span class="emoji">📋</span> 暂无记录</p>';
     return;
   }
   historyList.innerHTML = history.map((item, i) => {
@@ -424,7 +473,7 @@ function restoreFromHistory(item) {
   setHexagramInfo(origName, origNameSub, origDesc, origResult.data, origResult.upper, origResult.lower);
   setHexagramInfo(changeName, changeNameSub, changeDesc, changeResult.data, changeResult.upper, changeResult.lower);
   const movingPositions = item.movingBits.map((m,i)=>m?POS_NAMES[i]:null).filter(Boolean);
-  let html = `<p>📜 历史记录 · <strong style="color:#d4a843">${item.origName}</strong> 卦`;
+  let html = `<p><span class="emoji">📜</span> 历史记录 · <strong style="color:#d4a843">${item.origName}</strong> 卦`;
   if (movingPositions.length) html += `，<strong style="color:#ff4757">${movingPositions.join('、')}</strong> 动，变 <strong style="color:#d4a843">${item.changeName}</strong> 卦`;
   html += '。</p>';
   readingText.innerHTML = html;
@@ -448,169 +497,6 @@ function restoreFromHistory(item) {
   };
 }
 
-// ── 保存图片 ──
-
-function saveImage() {
-  if (!lastResult) return;
-
-  const canvas = document.createElement('canvas');
-  const ctx = canvas.getContext('2d');
-  const W = 600;
-
-  // ── 尺寸参数 ──
-  const lineH = 38, gap = 10;          // 每条爻高度 + 间距
-  const lineStep = lineH + gap;        // 48
-  const blockH = 6 * lineStep;         // 6爻总高 288
-  const hasChange = lastResult.changeFullName !== lastResult.origFullName;
-  const hasMoving = lastResult.movingBits.some(m => m);
-
-  // ── Y 坐标布局（从顶向下） ──
-  const yTop = 60;                     // 顶部装饰线
-  const yTitle = 110;                  // "周易摇卦"
-  const yName = 170;                   // 本卦名称
-  const yDesc = 205;                   // 卦辞
-  const yOrigLabel = 255;              // "本卦" 标签
-  const yOrig = 265;                   // 本卦第一爻
-  const yOrigEnd = yOrig + blockH;     // 本卦底
-  const yCGap = yOrigEnd + 28;         // 变卦段顶部间隙
-  const yCLabel = yCGap + 18;          // "变卦" 标签
-  const yCName = yCGap + 18;           // "变 → ××"
-  const yChange = yCGap + 40;          // 变卦第一爻
-  const yChangeEnd = yChange + (hasChange ? blockH : 0);
-  const yMoving = yChangeEnd + (hasMoving ? 26 : 10);
-  const yTime = yMoving + (hasMoving ? 22 : 0) + 40;
-  const yBottom = yTime + 40;
-
-  // ── 计算画布高度 ──
-  const H = yBottom + 20;
-  canvas.width = W;
-  canvas.height = H;
-
-  // ── 背景 ──
-  const bgGrad = ctx.createLinearGradient(0, 0, 0, H);
-  bgGrad.addColorStop(0, '#1a1a2e');
-  bgGrad.addColorStop(1, '#16213e');
-  ctx.fillStyle = bgGrad;
-  ctx.fillRect(0, 0, W, H);
-
-  // ── 顶部装饰线 ──
-  ctx.strokeStyle = 'rgba(212,168,67,.3)';
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  ctx.moveTo(60, yTop);
-  ctx.lineTo(W - 60, yTop);
-  ctx.stroke();
-
-  // ── 标题 ──
-  ctx.fillStyle = '#d4a843';
-  ctx.font = 'bold 28px "KaiTi", "STKaiti", serif';
-  ctx.textAlign = 'center';
-  ctx.fillText('周易摇卦', W / 2, yTitle);
-
-  // ── 本卦名称 ──
-  const origFull = lastResult.origFullName;
-  ctx.fillStyle = '#f0e6d3';
-  ctx.font = 'bold 36px "KaiTi", "STKaiti", serif';
-  ctx.fillText(origFull, W / 2, yName);
-
-  // ── 本卦描述 ──
-  ctx.fillStyle = '#8888aa';
-  ctx.font = '16px "KaiTi", "STKaiti", serif';
-  const origData = HEX[lastResult.origUpper]?.[lastResult.origLower];
-  if (origData) ctx.fillText(origData.desc || '', W / 2, yDesc);
-
-  // ── 绘制卦象 ──
-  const ox = 180, lineWidth = 240;
-  const upperColor = '#d4a843', lowerColor = '#5b9bd5';
-  const origBits = lastResult.origBits;
-  const movBits = lastResult.movingBits;
-
-  // 绘制本卦
-  ctx.textAlign = 'left';
-  ctx.fillStyle = '#8888aa';
-  ctx.font = '14px "KaiTi", "STKaiti", serif';
-  ctx.fillText('本卦', 60, yOrigLabel);
-
-  for (let i = 0; i < 6; i++) {
-    const y = yOrig + i * lineStep;
-    ctx.fillStyle = i >= 3 ? upperColor : lowerColor;
-    if (origBits[i] === 1) {
-      ctx.fillRect(ox, y, lineWidth, lineH);
-    } else {
-      ctx.fillRect(ox, y, lineWidth * 0.42, lineH);
-      ctx.fillRect(ox + lineWidth * 0.58, y, lineWidth * 0.42, lineH);
-    }
-    if (movBits[i]) {
-      ctx.fillStyle = '#ff4757';
-      ctx.font = 'bold 20px sans-serif';
-      ctx.textAlign = 'left';
-      ctx.fillText('●', ox + lineWidth + 20, y + lineH / 2 + 7);
-    }
-  }
-
-  // ── 变卦 ──
-  if (hasChange) {
-    const chName = lastResult.changeFullName;
-    ctx.textAlign = 'left';
-    ctx.fillStyle = '#8888aa';
-    ctx.font = '14px "KaiTi", "STKaiti", serif';
-    ctx.fillText('变卦', 60, yCLabel);
-
-    ctx.textAlign = 'right';
-    ctx.fillStyle = '#f0e6d3';
-    ctx.font = 'bold 24px "KaiTi", "STKaiti", serif';
-    ctx.fillText('变 → ' + chName, W - 60, yCName);
-
-    const changeBits = lastResult.changeBits;
-    for (let i = 0; i < 6; i++) {
-      const y = yChange + i * lineStep;
-      ctx.fillStyle = i >= 3 ? upperColor : lowerColor;
-      if (changeBits[i] === 1) {
-        ctx.fillRect(ox, y, lineWidth, lineH);
-      } else {
-        ctx.fillRect(ox, y, lineWidth * 0.42, lineH);
-        ctx.fillRect(ox + lineWidth * 0.58, y, lineWidth * 0.42, lineH);
-      }
-    }
-  }
-
-  // ── 动爻信息 ──
-  if (hasMoving) {
-    const movingPos = [];
-    movBits.forEach((m, idx) => { if (m) movingPos.push(POS_NAMES[idx]); });
-    ctx.textAlign = 'center';
-    ctx.fillStyle = '#ff4757';
-    ctx.font = '16px "KaiTi", "STKaiti", serif';
-    ctx.fillText('动爻：' + movingPos.join('、'), W / 2, yMoving);
-  }
-
-  // ── 时间 ──
-  const time = new Date().toLocaleString('zh-CN', { hour12: false });
-  ctx.textAlign = 'center';
-  ctx.fillStyle = '#55556a';
-  ctx.font = '13px monospace';
-  ctx.fillText(time, W / 2, yTime);
-
-  // ── 底部装饰线 ──
-  ctx.strokeStyle = 'rgba(212,168,67,.2)';
-  ctx.beginPath();
-  ctx.moveTo(60, yBottom);
-  ctx.lineTo(W - 60, yBottom);
-  ctx.stroke();
-
-  // ── 触发下载 ──
-  canvas.toBlob(blob => {
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${origFull}_${time.replace(/[/ :]/g, '-')}.png`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-  });
-}
-
 // ── 从 URL hash 恢复 ──
 
 function loadFromHash() {
@@ -625,7 +511,7 @@ function loadFromHash() {
   changeNameSub.textContent = '';
   changeLines.innerHTML = '';
   changeDesc.textContent = '';
-  readingText.innerHTML = `<p>🔗 分享的卦象 · <strong style="color:#d4a843">${getFullName(result.upper, result.lower)}</strong></p><p style="margin-top:.6rem">${result.data.desc}</p>`;
+  readingText.innerHTML = `<p><span class="emoji">🔗</span> 分享的卦象 · <strong style="color:#d4a843">${getFullName(result.upper, result.lower)}</strong></p><p style="margin-top:.6rem">${result.data.desc}</p>`;
   reading.style.display = 'block';
   reading.classList.add('show');
   hexSection.style.display = 'block';
@@ -643,11 +529,24 @@ function loadFromHash() {
 
 // ── 主事件：摇卦 ──
 
-castBtn.addEventListener('click', async ()=>{
+castBtn.addEventListener('click', async function(e){
   if(isAnimating) return;
   isAnimating = true;
-  castBtn.disabled = true;
-  castBtn.innerHTML = '<span class="spinner"></span>投掷中…';
+
+  // 点击涟漪效果（先放涟漪再换文案，避免 innerHTML 把涟漪节点清掉导致 remove() 报错）
+  const ripple = document.createElement('span');
+  ripple.className = 'ripple';
+  const rect = this.getBoundingClientRect();
+  const size = Math.max(rect.width, rect.height);
+  ripple.style.width = ripple.style.height = size + 'px';
+  ripple.style.left = (e.clientX - rect.left - size/2) + 'px';
+  ripple.style.top = (e.clientY - rect.top - size/2) + 'px';
+  this.appendChild(ripple);
+  setTimeout(()=>{ if (ripple.parentNode) ripple.remove(); }, 600);
+
+  this.disabled = true;
+  // 用独立 label span 承载文案，不整体替换 innerHTML（防止误删涟漪/其他子节点）
+  this.innerHTML = '<span class="spinner"></span><span class="btn-label"><span class="emoji">🪙</span> 投掷中…</span>';
 
   hexSection.style.display = 'none';
   reading.classList.remove('show');
@@ -673,9 +572,14 @@ castBtn.addEventListener('click', async ()=>{
 
     const coinWrap = document.createElement('div');
     coinWrap.className = 'coins';
-    coins.forEach(c=>{
+    coins.forEach((c, ci)=>{
       const d = document.createElement('div');
       d.className = 'coin ' + (c===0?'tzi':'fa');
+      if (animEnabled) {
+        d.classList.add('tossing');
+        // 每枚铜钱错开翻转时间，更有物理感
+        d.style.animationDelay = (ci * 90) + 'ms';
+      }
       d.textContent = c===0 ? '字' : '花';
       coinWrap.appendChild(d);
     });
@@ -685,6 +589,9 @@ castBtn.addEventListener('click', async ()=>{
     resultDiv.className = 'toss-result' + (res.moving?' moving':' still');
     resultDiv.innerHTML = `<div class="verdict">${res.label}</div><div class="sub">${res.sub}${res.moving?' · 动爻':''}</div>`;
     row.appendChild(resultDiv);
+
+    // 动爻行加特殊边框
+    if (res.moving) row.classList.add('moving-row');
 
     tossArea.appendChild(row);
 
@@ -700,8 +607,8 @@ castBtn.addEventListener('click', async ()=>{
   const origResult = lookup(origBits);
   const changeResult = lookup(changeBits);
 
-  renderHexagramColored(origLines, origBits, movingBits, origResult.upper, origResult.lower);
-  renderHexagramColored(changeLines, changeBits, new Array(6).fill(0), changeResult.upper, changeResult.lower);
+  renderHexagramColored(origLines, origBits, movingBits, origResult.upper, origResult.lower, animEnabled);
+  renderHexagramColored(changeLines, changeBits, new Array(6).fill(0), changeResult.upper, changeResult.lower, animEnabled);
 
   setHexagramInfo(origName, origNameSub, origDesc, origResult.data, origResult.upper, origResult.lower);
   setHexagramInfo(changeName, changeNameSub, changeDesc, changeResult.data, changeResult.upper, changeResult.lower);
@@ -712,12 +619,12 @@ castBtn.addEventListener('click', async ()=>{
   const origFull = getFullName(origResult.upper, origResult.lower);
   const changeFull = getFullName(changeResult.upper, changeResult.lower);
 
-  let readingHtml = `<p>摇得 <strong style="color:#d4a843">${origFull}</strong> 卦`;
+  let readingHtml = `<p><span class="emoji">🪙</span> 摇得 <strong style="color:#d4a843">${origFull}</strong> 卦`;
   if(movingPositions.length>0){
     readingHtml += `，<strong style="color:#ff4757">${movingPositions.join('、')}</strong> 动`;
     readingHtml += `，变 <strong style="color:#d4a843">${changeFull}</strong> 卦`;
   } else {
-    readingHtml += `，<span style="color:#8888aa">六爻皆静，本卦即变卦</span>`;
+    readingHtml += `，<span style="color:#7a7466">六爻皆静，本卦即变卦</span>`;
   }
   readingHtml += '。</p>';
   readingHtml += `<p style="margin-top:.6rem">${origFull}：${origResult.data.desc}</p>`;
@@ -730,7 +637,7 @@ castBtn.addEventListener('click', async ()=>{
       if(r.moving) return `${POS_NAMES[i]}(${r.label})`;
       return null;
     }).filter(Boolean).join('、');
-    readingHtml += `<p style="margin-top:.6rem;font-size:.8rem;color:#8888aa">动爻变化：${movingInfo}</p>`;
+    readingHtml += `<p style="margin-top:.6rem;font-size:.8rem;color:#7a7466">动爻变化：${movingInfo}</p>`;
   }
 
   readingText.innerHTML = readingHtml;
@@ -754,7 +661,8 @@ castBtn.addEventListener('click', async ()=>{
     castBazi: getCurrentBazi()
   };
 
-  castBtn.innerHTML = '再摇一卦';
+  const lbl = castBtn.querySelector('.btn-label');
+  if (lbl) lbl.innerHTML = '<span class="emoji">🪙</span> 再摇一卦';
   castBtn.disabled = false;
   isAnimating = false;
 });
@@ -812,12 +720,11 @@ detailModal.addEventListener('click', e => { if(e.target===detailModal) hideModa
 saveBtn.addEventListener('click', () => {
   if (!lastResult) return;
   saveToHistory(lastResult);
-  saveBtn.textContent = '✅ 已保存';
-  setTimeout(() => saveBtn.textContent = '💾 保存此卦', 1500);
+  saveBtn.innerHTML = '<span class="emoji">✅</span> 已保存';
+  setTimeout(() => saveBtn.innerHTML = '<span class="emoji">💾</span> 保存此卦', 1500);
 });
 
-// ── 保存图片 ──
-shareBtn.addEventListener('click', saveImage);
+
 
 // ── 历史 ──
 historyBtn.addEventListener('click', () => {
@@ -832,10 +739,10 @@ clearHistoryBtn.addEventListener('click', () => {
   }
 });
 
-/** 安全复制到剪贴板（兼容 file:// 协议） */
+/** 安全复制到剪贴板（兼容 file:// 协议；done/reset 文案可含 emoji span，用 innerHTML） */
 function copyToClipboard(text, btnEl, doneText, resetText, timeoutMs) {
   const ms = timeoutMs || 2000;
-  btnEl.textContent = doneText;
+  btnEl.innerHTML = doneText;
   // 用 textarea 方案最稳妥，file:// 和 https 都支持
   const ta = document.createElement('textarea');
   ta.value = text;
@@ -844,14 +751,14 @@ function copyToClipboard(text, btnEl, doneText, resetText, timeoutMs) {
   ta.select();
   try { document.execCommand('copy'); } catch (e) { /* ignore */ }
   document.body.removeChild(ta);
-  setTimeout(() => { btnEl.textContent = resetText; }, ms);
+  setTimeout(() => { btnEl.innerHTML = resetText; }, ms);
 }
 
 // ── 复制解读文本（AI友好） ──
 document.getElementById('copyReadingBtn').addEventListener('click', () => {
   const text = readingText.innerText || readingText.textContent;
   if (!text) return;
-  copyToClipboard(text.trim(), document.getElementById('copyReadingBtn'), '✅ 已复制！', '📋 复制解读文本给AI', 2000);
+  copyToClipboard(text.trim(), document.getElementById('copyReadingBtn'), '<span class="emoji">✅</span> 已复制！', '<span class="emoji">🤖</span> 复制解读文本给AI', 2000);
 });
 // 点击解读区域也行
 document.getElementById('readingText').addEventListener('click', () => {
@@ -866,7 +773,7 @@ document.getElementById('copyNayjaReadingBtn').addEventListener('click', () => {
   // 本卦纳甲
   const origNayja = computeNayja(lastResult.origUpper, lastResult.origLower);
   if (origNayja) {
-    parts.push(formatNayjaText(origNayja, lastResult.origUpper, lastResult.origLower, '本卦', lastResult));
+    parts.push(formatNayjaText(origNayja, lastResult.origUpper, lastResult.origLower, '本卦', lastResult, true));
   }
 
   // 变卦存在且不同 → 追加变卦纳甲
@@ -874,19 +781,19 @@ document.getElementById('copyNayjaReadingBtn').addEventListener('click', () => {
   if (hasChange) {
     const chgNayja = computeNayja(lastResult.changeUpper, lastResult.changeLower);
     if (chgNayja) {
-      parts.push(formatNayjaText(chgNayja, lastResult.changeUpper, lastResult.changeLower, '变卦', lastResult));
+      parts.push(formatNayjaText(chgNayja, lastResult.changeUpper, lastResult.changeLower, '变卦', lastResult, false));
     }
   }
 
   const btn = document.getElementById('copyNayjaReadingBtn');
   const text = parts.join('\n\n');
   if (text) {
-    copyToClipboard(text, btn, '✅ 已复制！', '🔮 复制纳甲排盘给AI', 2000);
+    copyToClipboard(text, btn, '<span class="emoji">✅</span> 已复制！', '<span class="emoji">🤖</span> 复制纳甲排盘给AI', 2000);
   }
 });
 
-/** 格式化纳甲排盘为 AI 友好文本 */
-function formatNayjaText(nayja, upper, lower, label, bazi) {
+/** 格式化纳甲排盘为 AI 友好文本（withTime=true 时才输出占卜时间行，避免本卦+变卦重复） */
+function formatNayjaText(nayja, upper, lower, label, bazi, withTime = false) {
   const hexData = HEX[upper]?.[lower];
   if (!nayja || !hexData) return '';
   const lb = trigramBits(lower), ub = trigramBits(upper);
@@ -894,11 +801,11 @@ function formatNayjaText(nayja, upper, lower, label, bazi) {
   let lines = [];
   const fullName = getFullName(upper, lower);
   const tag = label ? `【纳甲排盘 · ${label}】` : '【纳甲排盘】';
-  // 第一行：占卜时间 + 八字
-  if (bazi) {
+  // 占卜时间 + 八字（仅开头出现一次）
+  if (withTime && bazi) {
     const t = bazi.castTime || '';
     const b = bazi.castBazi ? formatBaziCompact(bazi.castBazi) : '';
-    lines.push(`占卜时间：${t} ｜ 八字：${b}`);
+    lines.push(`占卜时间：${t} ｜ 起卦时间八字：${b}`);
   }
   // 第二行：卦名 + 宫位
   lines.push(`${tag}${fullName} — ${nayja.palaceName}宫（${nayja.palaceElement}）· ${nayja.type}卦`);
@@ -1026,9 +933,78 @@ function updateTimeBazi() {
   const now = new Date();
   el.textContent = now.toLocaleString('zh-CN', { hour12: false });
   const bazi = getCurrentBazi();
-  el2.innerHTML = `✧ 八字：<strong>${formatBaziCompact(bazi)}</strong>`;
+  el2.innerHTML = `<span class="emoji">⏱</span> 起卦时间八字：<strong>${formatBaziCompact(bazi)}</strong>`;
 }
 
 updateTimeBazi();
 setInterval(updateTimeBazi, 1000);
 loadFromHash();
+
+// ── 动画开关绑定 ──
+const animToggle = document.getElementById('animToggle');
+if (animToggle) animToggle.addEventListener('click', toggleAnim);
+
+// ── 背景大铜钱：鼠标视差 + 空闲自由流动（关动画/减少动态时静止） ──
+(function(){
+  const layer = document.getElementById('coinBgLayer');
+  if (!layer) return;
+  const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  // 目标偏移与当前偏移
+  let tx = 0, ty = 0, trot = 0;      // 目标
+  let cx = 0, cy = 0, crot = 0;     // 当前（缓动跟随）
+  let raf = null;
+  let lastMove = 0;                 // 上次鼠标移动时间戳
+  let driftPhase = Math.random() * Math.PI * 2;  // 自由流动相位（随机起点）
+
+  const IDLE_MS = 2600;      // 超过此时长无鼠标移动 → 进入自由流动
+  const MOUSE_RANGE = 42;    // 鼠标视差幅度（px），比之前 18 更明显
+  const DRIFT_RANGE = 26;    // 自由流动幅度（px）
+
+  function apply() {
+    layer.style.transform =
+      `translate3d(${cx.toFixed(2)}px, ${cy.toFixed(2)}px, 0) rotate(${crot.toFixed(2)}deg)`;
+  }
+
+  function loop(ts) {
+    const idle = (ts - lastMove) > IDLE_MS;
+    if (idle && animEnabled && !reduced) {
+      // 自由流动：缓慢的李萨如漂移，沉稳不晃眼
+      driftPhase += 0.006;
+      tx = Math.sin(driftPhase) * DRIFT_RANGE;
+      ty = Math.cos(driftPhase * 0.8) * DRIFT_RANGE * 0.7;
+      trot = Math.sin(driftPhase * 0.5) * 3;
+    }
+    // 缓动跟随
+    cx += (tx - cx) * 0.06;
+    cy += (ty - cy) * 0.06;
+    crot += (trot - crot) * 0.06;
+    apply();
+
+    // 持续运行：自由流动需要每帧更新；鼠标模式下到位后也保持（因为可能随时回到流动）
+    raf = requestAnimationFrame(loop);
+  }
+
+  function start() { if (!raf) raf = requestAnimationFrame(loop); }
+  function stop() { if (raf) { cancelAnimationFrame(raf); raf = null; } cx=cy=crot=0; apply(); }
+
+  window.addEventListener('mousemove', (e) => {
+    lastMove = performance.now();
+    if (!animEnabled || reduced) return;
+    const nx = (e.clientX / window.innerWidth - 0.5) * 2;   // -1 ~ 1
+    const ny = (e.clientY / window.innerHeight - 0.5) * 2;
+    tx = nx * MOUSE_RANGE;
+    ty = ny * MOUSE_RANGE * 0.8;
+    trot = nx * 4;
+    start();
+  }, { passive: true });
+
+  // 开关切到「关」时静止归位；切到「开」时恢复流动
+  document.addEventListener('animchange', (e) => {
+    if (!e.detail.enabled) { stop(); }
+    else { start(); }
+  });
+
+  // 初始启动（若动画开启）
+  if (animEnabled && !reduced) start();
+})();
