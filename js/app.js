@@ -71,7 +71,8 @@ function judge(coins) {
   // 字=0(2分), 花=1(3分) → 6-9
   const score = coins.map(c=>c===0?2:3).reduce((a,b)=>a+b, 0);
   const isMoving = (score===6 || score===9);
-  const value = (score===6||score===8) ? 0 : 1;
+  // 阴=1, 阳=0（符合传统六爻流派）
+  const value = (score===6||score===8) ? 1 : 0;
   const label = score===6 ? '老阴' : score===7 ? '少阳' : score===8 ? '少阴' : '老阳';
   const sub = score===6 ? '__ 变阳' : score===7 ? '--' : score===8 ? '__' : '-- 变阴';
   return { coins, score, value, moving: isMoving, label, sub };
@@ -107,19 +108,19 @@ function getElementColor(nature) {
 
 // ── 纳甲排盘 ──
 
-/** 八卦三爻 [初爻, 二爻, 三爻]，0阴1阳（标准文王序：乾☰=111 兑☱=110 离☲=101 震☳=100 巽☴=011 坎☵=010 艮☶=001 坤☷=000） */
+/** 八卦三爻 [初爻, 二爻, 三爻]，阴=1阳=0（标准文王序：乾☰=000 兑☱=001 离☲=010 震☳=011 巽☴=100 坎☵=101 艮☶=110 坤☷=111） */
 const TRIGRAM_BITS_TABLE = [
-  [1,1,1], // 乾 ☰
-  [1,1,0], // 兑 ☱（上爻阴）
-  [1,0,1], // 离 ☲（中爻阴）
-  [1,0,0], // 震 ☳（上二爻阴）
-  [0,1,1], // 巽 ☴（初爻阴）
-  [0,1,0], // 坎 ☵（初、上爻阴）
-  [0,0,1], // 艮 ☶（初二爻阴）
-  [0,0,0], // 坤 ☷
+  [0,0,0], // 乾 ☰
+  [0,0,1], // 兑 ☱（上爻阴）
+  [0,1,0], // 离 ☲（中爻阴）
+  [0,1,1], // 震 ☳（上二爻阴）
+  [1,0,0], // 巽 ☴（初爻阴）
+  [1,0,1], // 坎 ☵（初、上爻阴）
+  [1,1,0], // 艮 ☶（初二爻阴）
+  [1,1,1], // 坤 ☷
 ];
-/** 二进制值(初爻=bit0) -> 文王序idx 的查表：value = b0*1 + b1*2 + b2*4 */
-const VALUE_TO_IDX = [7,3,5,1,6,2,4,0]; // value 0->坤7, 1->震3, 2->坎5, 3->兑1, 4->艮6, 5->离2, 6->巽4, 7->乾0
+/** 二进制值(初爻=bit0) -> 文王序idx 的查表：value = b0*1 + b1*2 + b2*4（阴=1阳=0） */
+const VALUE_TO_IDX = [0,4,2,6,1,5,3,7]; // value 0->乾0, 1->巽4, 2->离2, 3->艮6, 4->兑1, 5->坎5, 6->震3, 7->坤7
 
 function trigramBits(idx) {
   return TRIGRAM_BITS_TABLE[idx];
@@ -191,11 +192,12 @@ function renderHexagramColored(container, bits, moving, upper, lower, animate = 
   // DOM 顺序：i 从 5（上爻）到 0（初爻），flex 纵向排列即视觉从上到下
   for (let i = bits.length - 1; i >= 0; i--) {
     const div = document.createElement('div');
-    div.className = 'line ' + (bits[i] === 1 ? 'yang' : 'yin');
+    // 阴=1, 阳=0
+    div.className = 'line ' + (bits[i] === 0 ? 'yang' : 'yin');
     if (moving[i]) div.classList.add('moving');
     if (animate) div.classList.add('draw-in');
     const color = i >= 3 ? getElementColor(up) : getElementColor(lo);
-    if (bits[i] === 1) {
+    if (bits[i] === 0) {
       div.style.background = color;
     } else {
       // 阴爻的两段横杠颜色也用卦色，与阳爻一致
@@ -341,7 +343,8 @@ function showNayja(upper, lower) {
 
   for (let i = 5; i >= 0; i--) {
     const pos = POS_NAMES[i];
-    const yang = lineBits[i] === 1;
+    // 阴=1, 阳=0
+    const yang = lineBits[i] === 0;
     const lineHTML = yang ? '<span style="color:#d4a843">─────</span>' : '<span style="color:#6b6b9a">── ──</span>';
     const dz = DIZHI[nayja.dizhi[i]];
     const wx = WUXING_NAMES[DIZHI_WUXING[nayja.dizhi[i]]];
@@ -817,7 +820,8 @@ function formatNayjaText(nayja, upper, lower, label, bazi, withTime = false) {
   // 每爻
   for (let i = 5; i >= 0; i--) {
     const pos = POS_NAMES[i];
-    const yang = lineBits[i] === 1;
+    // 阴=1, 阳=0
+    const yang = lineBits[i] === 0;
     const lineStr = yang ? '⚊' : '⚋';
     const dz = DIZHI[nayja.dizhi[i]];
     const wx = WUXING_NAMES[DIZHI_WUXING[nayja.dizhi[i]]];
